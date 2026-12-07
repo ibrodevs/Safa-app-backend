@@ -70,6 +70,16 @@ def kyc_upload_to(instance, filename):
     return f"kyc/{instance.user_id}/{filename}"
 
 
+class PasswordResetChallenge(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, primary_key=True)
+    code_digest = models.CharField(max_length=64, blank=True)
+    expires_at = models.DateTimeField(null=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    resend_at = models.DateTimeField(null=True)
+    send_window_started_at = models.DateTimeField(null=True)
+    sends_in_window = models.PositiveSmallIntegerField(default=0)
+
+
 class CourierKYC(models.Model):
     class Status(models.TextChoices):
         PENDING  = "pending", "На проверке"

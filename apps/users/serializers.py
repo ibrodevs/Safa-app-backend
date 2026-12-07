@@ -234,6 +234,11 @@ class VerifyCodeSerializer(serializers.Serializer):
     code  = serializers.CharField(max_length=8)
 
 
+class PasswordResetConfirmSerializer(RequestCodeSerializer):
+    code = serializers.RegexField(r"\A[0-9]{6}\Z", write_only=True, max_length=6)
+    password = serializers.CharField(write_only=True, min_length=8, max_length=128)
+
+
 
 class UserProfileSerializer(serializers.ModelSerializer):
     role = serializers.CharField(source='user.role', read_only=True)
