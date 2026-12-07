@@ -10,15 +10,17 @@ from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from drf_spectacular.utils import OpenApiResponse, extend_schema, inline_serializer
 from rest_framework import generics, serializers, status
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle
+from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
+from rest_framework_simplejwt.tokens import RefreshToken
 
 from .chatflow import ChatFlowError, chatflow_send_text
 from .models import PasswordResetChallenge, User
 from .otp import generate_otp
-from .serializers import PasswordResetConfirmSerializer, RequestCodeSerializer
+from .serializers import PasswordChangeSerializer, PasswordResetConfirmSerializer, RequestCodeSerializer
 
 logger = logging.getLogger(__name__)
 
@@ -27,11 +29,11 @@ MAX_SENDS_PER_WINDOW = 5
 INVALID_CODE = "Неверный код или срок его действия истёк."
 
 
-def _lock_eligible_user(phone: str) -> User | None:
+def _lock_eligible_user(**lookup) -> User | None:
     # Serialize requests for the same account across Django workers.
     user = (
         User.objects.select_for_update()
-        .filter(phone_number=phone, is_verify=True, is_active=True)
+        .filter(is_verify=True, is_active=True, **lookup)
         .first()
     )
     if user and user.has_usable_password():
@@ -49,7 +51,7 @@ def _code_digest(user: User, code: str) -> str:
 def _reserve_code(
     phone: str, cooldown: int, ttl: int
 ) -> tuple[PasswordResetChallenge, str] | None:
-    user = _lock_eligible_user(phone)
+    user = _lock_eligible_user(phone_number=phone)
     if user is None:
         return None
 
@@ -142,12 +144,18 @@ class PasswordResetConfirmView(generics.GenericAPIView):
     permission_classes = [AllowAny]
     serializer_class = PasswordResetConfirmSerializer
 
+    def get_account(self, request, data):
+        return _lock_eligible_user(phone_number=data["phone"])
+
+    def success_response(self, user):
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
     @transaction.atomic
     def post(self, request):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        user = _lock_eligible_user(data["phone"])
+        user = self.get_account(request, data)
         if user is None:
             return Response({"detail": INVALID_CODE}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -184,4 +192,32 @@ class PasswordResetConfirmView(generics.GenericAPIView):
             [BlacklistedToken(token_id=token_id) for token_id in tokens.values_list("pk", flat=True)],
             ignore_conflicts=True,
         )
-        return Response(status=status.HTTP_204_NO_CONTENT)
+        return self.success_response(user)
+
+
+@extend_schema(
+    tags=["Аутентификация"],
+    responses={
+        200: inline_serializer(
+            "PasswordChangeTokens",
+            fields={"access": serializers.CharField(), "refresh": serializers.CharField()},
+        ),
+        400: OpenApiResponse(description="Неверный код или некорректный пароль"),
+        401: OpenApiResponse(description="Требуется вход в аккаунт"),
+    },
+)
+class PasswordChangeView(PasswordResetConfirmView):
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+    serializer_class = PasswordChangeSerializer
+
+    def get_account(self, request, data):
+        return _lock_eligible_user(pk=request.user.pk)
+
+    def success_response(self, user):
+        # Issue the new pair after blacklisting the previous refresh tokens.
+        refresh = RefreshToken.for_user(user)
+        return Response(
+            {"access": str(refresh.access_token), "refresh": str(refresh)},
+            headers={"Cache-Control": "no-store"},
+        )

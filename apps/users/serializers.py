@@ -234,9 +234,13 @@ class VerifyCodeSerializer(serializers.Serializer):
     code  = serializers.CharField(max_length=8)
 
 
-class PasswordResetConfirmSerializer(RequestCodeSerializer):
+class PasswordChangeSerializer(serializers.Serializer):
     code = serializers.RegexField(r"\A[0-9]{6}\Z", write_only=True, max_length=6)
     password = serializers.CharField(write_only=True, min_length=8, max_length=128)
+
+
+class PasswordResetConfirmSerializer(PasswordChangeSerializer):
+    phone = serializers.CharField(validators=[phone_re])
 
 
 

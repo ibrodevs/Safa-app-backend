@@ -119,6 +119,37 @@ def test_no_message_for_ineligible_accounts(chatflow):
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("role", [User.Roles.CLIENT, User.Roles.CARRIER])
+def test_change_password_replaces_tokens_without_requiring_a_new_login(chatflow, role):
+    user = User.objects.create_user(PHONE, OLD_PASSWORD, role=role, is_verify=True)
+    if role == User.Roles.CARRIER:
+        CourierKYC.objects.create(user=user, status=CourierKYC.Status.APPROVED)
+    client = APIClient()
+    original = login(client, OLD_PASSWORD).json()
+    assert request_code(client).status_code == 202
+    data = {"code": sent_code(chatflow), "password": NEW_PASSWORD}
+    endpoint = reverse("password-change")
+    assert client.post(endpoint, data, format="json").status_code == 401
+
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {original['access']}")
+    changed = client.post(endpoint, data, format="json")
+    assert changed.status_code == 200
+    tokens = changed.json()
+    assert tokens["refresh"] != original["refresh"]
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
+    profile = client.get(reverse("profile"))
+    assert profile.status_code == 200
+    assert profile.json()["role"] == role
+    assert client.post(endpoint, data, format="json").status_code == 400
+
+    refresh_url = reverse("token_refresh")
+    assert client.post(refresh_url, {"refresh": original["refresh"]}, format="json").status_code == 401
+    assert client.post(refresh_url, {"refresh": tokens["refresh"]}, format="json").status_code == 200
+    assert login(client, OLD_PASSWORD).status_code == 401
+    assert login(client, NEW_PASSWORD).status_code == 200
+
+
+@pytest.mark.django_db
 def test_expiry_attempt_limit_and_resend(chatflow, settings, monkeypatch):
     settings.OTP_MAX_ATTEMPTS = 2
     codes = iter(["417531", "104583", "913817"])
